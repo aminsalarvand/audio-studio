@@ -4,8 +4,8 @@ import type { NextConfig } from "next";
 const isGithubActions = process.env.GITHUB_ACTIONS === "true";
 
 const nextConfig: NextConfig = {
-  cacheComponents: true,
-  partialPrefetching: true,
+  cacheComponents: !isGithubActions,
+  partialPrefetching: !isGithubActions,
 
   turbopack: {
     rules: {
