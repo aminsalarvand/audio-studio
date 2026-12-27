@@ -63,7 +63,9 @@ export function createEngine() {
   const monitor = new GainNode(ctx, { gain: 0 });
   const micGain = ctx.createGain();
 
-  ctx.createMediaElementSource(player).connect(music.input);
+  const fade = ctx.createGain();
+  const level = ctx.createGain();
+  ctx.createMediaElementSource(player).connect(fade).connect(level).connect(music.input);
   music.out.connect(ctx.destination);
   music.out.connect(record);
   music.out.connect(analyser);
@@ -82,8 +84,16 @@ export function createEngine() {
     stream = null;
   }
 
+  // Move the song gain from `from` to `to` over a number of seconds.
+  function ramp(from: number, to: number, seconds: number) {
+    const t = ctx.currentTime;
+    fade.gain.cancelScheduledValues(t);
+    fade.gain.setValueAtTime(from, t);
+    fade.gain.linearRampToValueAtTime(to, t + Math.max(seconds, 0.02));
+  }
+
   return {
-    ctx, player, music, voice, record, analyser, monitor, micGain, micOff,
+    fade, level, ramp, ctx, player, music, voice, record, analyser, monitor, micGain, micOff,
     async micOn() {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },

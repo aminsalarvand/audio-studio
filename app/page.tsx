@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import MicWave from "../components/MicWave";
 import { createEngine, Engine, FX, FLAT } from "../lib/engine";
+import Waveform, { gainAt, Fade, Range } from "../components/Waveform";
 
 type Item = { name: string; url: string };
 const CONTROLS: [keyof FX, string, number, number, number, string][] = [
@@ -24,7 +26,6 @@ const PRESETS: Record<string, FX> = {
 export default function Studio() {
   const engine = useRef<Engine | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
   const [tracks, setTracks] = useState<Item[]>([]);
   const [current, setCurrent] = useState(-1);
   const [playing, setPlaying] = useState(false);
@@ -35,19 +36,39 @@ export default function Studio() {
   const [volume, setVolume] = useState(0.8);
   const [micLevel, setMicLevel] = useState(1);
   const [mic, setMic] = useState(false);
-  const [hear, setHear] = useState(false);
   const [recording, setRecording] = useState(false);
   const [takes, setTakes] = useState<Item[]>([]);
   const [error, setError] = useState("");
+  const [tab, setTab] = useState("Music");
+  const overSong = useRef(false);
+  const [allFades, setAllFades] = useState<Record<string, Fade[]>>({});
+  const [picked, setPicked] = useState<(Range & { url: string }) | null>(null);
+  const url = tracks[current]?.url;
+  const fades = allFades[url] ?? [];
+  const selection = picked?.url === url ? picked : null;
+
+  // Keep the song volume following the chosen fade points.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const e = engine.current;
+      if (e) e.fade.gain.setTargetAtTime(gainAt(e.player.currentTime, fades), e.ctx.currentTime, 0.02);
+    }, 30);
+    return () => clearInterval(id);
+  });
+
+  function addFade(type: "in" | "out") {
+    if (!selection) return;
+    const { from, to } = selection;
+    const others = fades.filter((f) => f.to <= from || f.from >= to); // a new fade replaces overlapping ones
+    setAllFades({ ...allFades, [url]: [...others, { from, to, type }] });
+    setPicked(null);
+  }
 
   // Audio can only start after a click or key press, so build the engine on first use.
   function get() {
     if (!engine.current) {
       const e = createEngine();
-      e.player.volume = volume;
-      e.micGain.gain.value = micLevel;
-      e.music.apply(onMusic ? fx : FLAT);
-      e.voice.apply(onVoice ? fx : FLAT);
+      e.level.gain.value = volume;
       e.player.onplay = () => setPlaying(true);
       e.player.onpause = () => setPlaying(false);
       e.player.ontimeupdate = e.player.onloadedmetadata = () =>
@@ -60,6 +81,7 @@ export default function Studio() {
 
   function play(i: number, list = tracks) {
     const e = get();
+    overSong.current = false;
     setCurrent(i);
     e.player.src = list[i].url;
     e.player.play().catch(() => setError("This file could not be played. Try an MP3 or WAV."));
@@ -67,7 +89,10 @@ export default function Studio() {
 
   useEffect(() => {
     const e = engine.current;
-    if (e) e.player.onended = () => current + 1 < tracks.length && play(current + 1);
+    if (e) e.player.onended = () => {
+      if (overSong.current) { overSong.current = false; stopRecording(); }
+      else if (current + 1 < tracks.length) play(current + 1);
+    };
   });
 
   useEffect(() => {
@@ -76,24 +101,7 @@ export default function Studio() {
   }, [fx, onMusic, onVoice]);
 
   useEffect(() => {
-    let frame = 0;
-    const data = new Uint8Array(1024);
-    function draw() {
-      frame = requestAnimationFrame(draw);
-      const c = canvas.current, g = c?.getContext("2d");
-      if (!c || !g) return;
-      data.fill(128);
-      engine.current?.analyser.getByteTimeDomainData(data);
-      g.clearRect(0, 0, c.width, c.height);
-      g.strokeStyle = "#f2b233";
-      g.lineWidth = 2;
-      g.beginPath();
-      data.forEach((v, i) => g.lineTo((i / 1023) * c.width, (v / 255) * c.height));
-      g.stroke();
-    }
-    draw();
     return () => {
-      cancelAnimationFrame(frame);
       if (recorder.current?.state === "recording") recorder.current.stop();
       engine.current?.close();
       engine.current = null;
@@ -122,16 +130,39 @@ export default function Studio() {
     }
   }
 
-  function toggleRecord() {
-    if (recording) {
-      recorder.current?.stop();
-      setRecording(false);
+  function togglePlay() {
+    if (current < 0) return play(0);
+    const p = get().player;
+    if (p.paused) p.play(); else p.pause();
+  }
+
+  async function recordOver() {
+    const e = get();
+    setError("");
+    play(current < 0 ? 0 : current); // start inside the tap so iPhone allows it
+    try {
+      if (!mic) { await e.micOn(); setMic(true); }
+    } catch {
+      e.player.pause();
+      setError("Microphone is blocked or missing. Allow it in your browser, then try again.");
       return;
     }
+    e.player.currentTime = 0;
+    overSong.current = true;
+    startRecording();
+  }
+
+  function stopRecording() {
+    if (recorder.current?.state === "recording") recorder.current.stop();
+  }
+
+  function startRecording() {
+    if (recorder.current?.state === "recording") return;
     const r = new MediaRecorder(get().record.stream);
     const chunks: Blob[] = [];
     r.ondataavailable = (ev) => chunks.push(ev.data);
     r.onstop = () => {
+      setRecording(false);
       const blob = new Blob(chunks, { type: r.mimeType });
       const ext = r.mimeType.includes("mp4") ? "m4a" : r.mimeType.includes("ogg") ? "ogg" : "webm";
       setTakes((t) => [...t, { name: `take-${t.length + 1}.${ext}`, url: URL.createObjectURL(blob) }]);
@@ -147,19 +178,43 @@ export default function Studio() {
     <main>
       <header>
         <h1>Audio Studio</h1>
-        <canvas ref={canvas} width={900} height={90} aria-label="Sound wave" />
-        <button className={recording ? "rec on" : "rec"} onClick={toggleRecord}>
+        <div style={{ gridColumn: "1 / -1", gridRow: 2, flex: "1 1 300px", minWidth: 0, minHeight: 120, display: "flex", alignItems: "center", justifyContent: "center", background: "#142024", borderRadius: 8 }}>
+          {url ? (
+            <div style={{ width: "100%", position: "relative" }}>
+              <Waveform url={url} time={pos.time} fades={fades} selection={selection}
+                onSelect={(r) => setPicked(r && { ...r, url })} onSeek={(t) => { get().player.currentTime = t; }} />
+              <span style={{ position: "absolute", top: 4, right: 6, padding: "1px 6px", borderRadius: 4, background: "#142024cc", pointerEvents: "none" }}>
+                {clock(pos.time)} / {clock(pos.length)}
+              </span>
+            </div>
+          )
+            : <p>Tap a song to see its waveform.</p>}
+        </div>
+        <button className={recording ? "rec on" : "rec"} onClick={() => (recording ? stopRecording() : startRecording())}>
           {recording ? "Stop recording" : "Record"}
         </button>
+        {url && (
+          <div style={{ gridColumn: "1 / -1", order: 2, flexBasis: "100%", display: "grid", gap: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+              <button disabled={!selection} onClick={() => addFade("in")}>Fade in</button>
+              <button disabled={!selection} onClick={() => addFade("out")}>Fade out</button>
+              <button disabled={!fades.length} onClick={() => setAllFades({ ...allFades, [url]: [] })}>Remove fades</button>
+            </div>
+            <p style={{ fontSize: ".9rem" }}>
+              {selection ? `Selected ${clock(selection.from)} to ${clock(selection.to)}` : "Drag across the waveform to select a part."}
+            </p>
+          </div>
+        )}
       </header>
       {error && <p className="error" role="alert">{error}</p>}
 
       <div className="decks">
-        <section>
+        <section hidden={tab !== "Music"}>
           <h2>Music</h2>
           <label className="file">
             Add songs
-            <input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" multiple onChange={(e) => addFiles(e.target.files)} />          </label>
+            <input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" multiple onChange={(e) => addFiles(e.target.files)} />
+          </label>
           <ol>
             {tracks.map((t, i) => (
               <li key={t.url}>
@@ -168,35 +223,18 @@ export default function Studio() {
             ))}
           </ol>
           {!tracks.length && <p>Add audio files from your device to start playing.</p>}
-          <button disabled={!tracks.length} onClick={() => {
-            if (current < 0) return play(0);
-            const p = get().player;
-            if (p.paused) p.play(); else p.pause();
-          }}>{playing ? "Pause" : "Play"}</button>
-          <label>{clock(pos.time)} / {clock(pos.length)}
-            <input type="range" min={0} max={pos.length || 1} step={0.1} value={pos.time}
-              onChange={(e) => { get().player.currentTime = +e.target.value; }} />
-          </label>
-          <label>Music volume
-            <input type="range" min={0} max={1} step={0.01} value={volume}
-              onChange={(e) => { setVolume(+e.target.value); get().player.volume = +e.target.value; }} />
-          </label>
+          <button disabled={!tracks.length} onClick={togglePlay}>{playing ? "Pause" : "Play"}</button>
+          <button disabled={!tracks.length || recording} onClick={recordOver}>Record over this song</button>
         </section>
 
-        <section>
+        <section hidden={tab !== "Mic"}>
           <h2>Microphone</h2>
           <button onClick={toggleMic}>{mic ? "Turn mic off" : "Turn mic on"}</button>
+          <MicWave engine={mic ? engine.current : null} />
           <label>Mic level
             <input type="range" min={0} max={2} step={0.01} value={micLevel}
               onChange={(e) => { setMicLevel(+e.target.value); get().micGain.gain.value = +e.target.value; }} />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={hear}
-              onChange={(e) => { setHear(e.target.checked); get().monitor.gain.value = e.target.checked ? 1 : 0; }} />
-            Hear myself (use headphones)
-          </label>
-          <h2>Takes</h2>
-          {!takes.length && <p>Press Record to capture your mic and music together.</p>}
           {takes.map((t) => (
             <div key={t.url} className="take">
               <audio controls src={t.url} />
@@ -206,7 +244,7 @@ export default function Studio() {
         </section>
       </div>
 
-      <section>
+      <section hidden={tab !== "Effects"}>
         <h2>Effects</h2>
         <div className="row">
           {Object.entries(PRESETS).map(([name, p]) => (
@@ -226,6 +264,12 @@ export default function Studio() {
           ))}
         </div>
       </section>
+
+      <nav>
+        {["Music", "Mic", "Effects"].map((name) => (
+          <button key={name} aria-current={tab === name ? "page" : undefined} onClick={() => setTab(name)}>{name}</button>
+        ))}
+      </nav>
     </main>
   );
 }
