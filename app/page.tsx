@@ -159,8 +159,7 @@ export default function Studio() {
           <h2>Music</h2>
           <label className="file">
             Add songs
-            <input type="file" accept="audio/*" multiple onChange={(e) => addFiles(e.target.files)} />
-          </label>
+            <input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" multiple onChange={(e) => addFiles(e.target.files)} />          </label>
           <ol>
             {tracks.map((t, i) => (
               <li key={t.url}>
