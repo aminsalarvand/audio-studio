@@ -30,9 +30,11 @@ export default function Studio() {
   const [current, setCurrent] = useState(-1);
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState({ time: 0, length: 0 });
-  const [fx, setFx] = useState<FX>(FLAT);
-  const [onMusic, setOnMusic] = useState(true);
-  const [onVoice, setOnVoice] = useState(true);
+  const [musicFx, setMusicFx] = useState<FX>(FLAT);
+  const [voiceFx, setVoiceFx] = useState<FX>(FLAT);
+  const [target, setTarget] = useState<"Music" | "Mic">("Music");
+  const fx = target === "Music" ? musicFx : voiceFx;
+  const setFx = target === "Music" ? setMusicFx : setVoiceFx;
   const [volume, setVolume] = useState(0.8);
   const [micLevel, setMicLevel] = useState(1);
   const [mic, setMic] = useState(false);
@@ -41,6 +43,7 @@ export default function Studio() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState("Music");
   const overSong = useRef(false);
+  const wired = useRef(new WeakSet<HTMLMediaElement>());
   const [allFades, setAllFades] = useState<Record<string, Fade[]>>({});
   const [picked, setPicked] = useState<(Range & { url: string }) | null>(null);
   const url = tracks[current]?.url;
@@ -69,6 +72,10 @@ export default function Studio() {
     if (!engine.current) {
       const e = createEngine();
       e.level.gain.value = volume;
+      e.micGain.gain.value = micLevel;
+      e.music.apply(musicFx);
+      e.voice.apply(voiceFx);
+      e.take.apply(voiceFx);
       e.player.onplay = () => setPlaying(true);
       e.player.onpause = () => setPlaying(false);
       e.player.ontimeupdate = e.player.onloadedmetadata = () =>
@@ -96,9 +103,10 @@ export default function Studio() {
   });
 
   useEffect(() => {
-    engine.current?.music.apply(onMusic ? fx : FLAT);
-    engine.current?.voice.apply(onVoice ? fx : FLAT);
-  }, [fx, onMusic, onVoice]);
+    engine.current?.music.apply(musicFx);
+    engine.current?.voice.apply(voiceFx);
+    engine.current?.take.apply(voiceFx);
+  }, [musicFx, voiceFx]);
 
   useEffect(() => {
     return () => {
@@ -222,9 +230,14 @@ export default function Studio() {
               </li>
             ))}
           </ol>
-          {!tracks.length && <p>Add audio files from your device to start playing.</p>}
           <button disabled={!tracks.length} onClick={togglePlay}>{playing ? "Pause" : "Play"}</button>
-          <button disabled={!tracks.length || recording} onClick={recordOver}>Record over this song</button>
+          <div style={{ display: "grid", gap: 10 }}>
+            <button disabled={!tracks.length || recording} onClick={recordOver}>Record over this song</button>
+            <label>Music volume
+              <input type="range" min={0} max={1} step={0.01} value={volume}
+                onChange={(e) => { setVolume(+e.target.value); get().level.gain.value = +e.target.value; }} />
+            </label>
+          </div>
         </section>
 
         <section hidden={tab !== "Mic"}>
@@ -237,7 +250,12 @@ export default function Studio() {
           </label>
           {takes.map((t) => (
             <div key={t.url} className="take">
-              <audio controls src={t.url} />
+              <audio controls src={t.url} onPlay={(ev) => {
+                const el = ev.currentTarget, e = get();
+                if (wired.current.has(el)) return;
+                e.ctx.createMediaElementSource(el).connect(e.take.input);
+                wired.current.add(el);
+              }} />
               <a href={t.url} download={t.name}>Download {t.name}</a>
             </div>
           ))}
@@ -247,11 +265,15 @@ export default function Studio() {
       <section hidden={tab !== "Effects"}>
         <h2>Effects</h2>
         <div className="row">
+          {(["Music", "Mic"] as const).map((name) => (
+            <button key={name} aria-pressed={target === name} onClick={() => setTarget(name)}
+              style={target === name ? { background: "#f2b233", color: "#142024" } : undefined}>{name} effects</button>
+          ))}
+        </div>
+        <div className="row">
           {Object.entries(PRESETS).map(([name, p]) => (
             <button key={name} onClick={() => { get(); setFx(p); }}>{name}</button>
           ))}
-          <label className="check"><input type="checkbox" checked={onMusic} onChange={(e) => setOnMusic(e.target.checked)} />On music</label>
-          <label className="check"><input type="checkbox" checked={onVoice} onChange={(e) => setOnVoice(e.target.checked)} />On mic</label>
         </div>
         <div className="faders">
           {CONTROLS.map(([key, name, min, max, step, unit]) => (

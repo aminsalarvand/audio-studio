@@ -58,6 +58,8 @@ export function createEngine() {
   const player = new Audio();
   const music = createChain(ctx);
   const voice = createChain(ctx);
+  const take = createChain(ctx); // effects for playing recordings
+  take.out.connect(ctx.destination);
   const record = ctx.createMediaStreamDestination();
   const analyser = new AnalyserNode(ctx, { fftSize: 1024 });
   const monitor = new GainNode(ctx, { gain: 0 });
@@ -93,7 +95,7 @@ export function createEngine() {
   }
 
   return {
-    fade, level, ramp, ctx, player, music, voice, record, analyser, monitor, micGain, micOff,
+    take, fade, level, ramp, ctx, player, music, voice, record, analyser, monitor, micGain, micOff,
     async micOn() {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
